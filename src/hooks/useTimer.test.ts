@@ -46,6 +46,8 @@ describe('useTimer math', () => {
           startTime: now - 100_000,
           pausedAt: null,
           updatedAt: now - 10_000,
+          sessionStartTime: now - 100_000,
+          sessionId: null,
         },
         now,
       ),

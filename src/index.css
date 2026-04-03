@@ -6,6 +6,13 @@
 
 @layer base {
   :root {
+    --color-pomodoro: rgb(175, 73, 73);
+    --color-short-break: rgb(56, 133, 138);
+    --color-long-break: rgb(57, 112, 151);
+    --color-white: rgb(255, 255, 255);
+    --color-semi-transparent: rgba(0, 0, 0, 0.15);
+    --color-shadow: rgb(235, 235, 235);
+
     color-scheme: dark;
     font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     background: #111827;
@@ -28,5 +35,42 @@
     background:
       radial-gradient(circle at top, rgba(239, 68, 68, 0.24), transparent 36%),
       linear-gradient(180deg, #111827 0%, #030712 100%);
+  }
+}
+
+@layer utilities {
+  /* Screen reader only - visually hidden but accessible to assistive technologies */
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+
+  /* Visible focus indicators for keyboard navigation */
+  .focus-visible\:ring-2:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px white, 0 0 0 4px rgba(255, 255, 255, 0.5);
+  }
+
+  /* Skip link for keyboard users */
+  .skip-link {
+    position: absolute;
+    top: -40px;
+    left: 0;
+    background: #000;
+    color: white;
+    padding: 8px;
+    text-decoration: none;
+    z-index: 100;
+  }
+
+  .skip-link:focus {
+    top: 0;
   }
 }

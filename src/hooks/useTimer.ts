@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
-import { useTimerStore } from '@/stores'
+import { useTimerStore, useFocusSessionStore, useTaskStore, useSettingsStore } from '@/stores'
 import { loadFromStorage, saveToStorage } from '@/utils/storage'
+import { initAudioContext, playAlarm, playClickSound } from '@/utils/audio'
 
 const TIMER_BACKUP_KEY = 'pomofocus-timer-backup'
 const BACKUP_INTERVAL = 10_000
@@ -15,6 +16,8 @@ interface TimerBackup {
   startTime: number | null
   pausedAt: number | null
   updatedAt: number
+  sessionStartTime: number | null
+  sessionId: string | null
 }
 
 interface UseTimerOptions {
@@ -57,6 +60,9 @@ export const useTimer = (options: UseTimerOptions = {}) => {
     pauseTimer,
     resetTimer,
   } = useTimerStore()
+  const { addSession } = useFocusSessionStore()
+  const { tasks, activeTaskId, incrementPomodoro } = useTaskStore()
+  const { alarmSound, alarmVolume, alarmRepeat } = useSettingsStore()
 
   const startTimeRef = useRef<number | null>(null)
   const pausedAtRef = useRef<number | null>(null)
@@ -66,6 +72,8 @@ export const useTimer = (options: UseTimerOptions = {}) => {
   const remainingSecondsRef = useRef<number>(remainingSeconds)
   const onCompleteRef = useRef<UseTimerOptions['onComplete']>(onComplete)
   const completionFiredRef = useRef<boolean>(false)
+  const sessionStartTimeRef = useRef<number | null>(null)
+  const sessionIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     remainingSecondsRef.current = remainingSeconds
@@ -75,16 +83,47 @@ export const useTimer = (options: UseTimerOptions = {}) => {
     onCompleteRef.current = onComplete
   }, [onComplete])
 
+  const logFocusSession = useCallback((completedAt: number) => {
+    if (mode !== 'pomodoro') return
+
+    const activeTask = tasks.find((t) => t.id === activeTaskId)
+    const sessionStartTime = sessionStartTimeRef.current
+
+    if (!sessionStartTime) return
+
+    addSession({
+      taskId: activeTaskId,
+      projectId: activeTask?.projectId ?? null,
+      mode: 'pomodoro',
+      duration: totalSeconds,
+      startedAt: new Date(sessionStartTime).toISOString(),
+      completedAt: new Date(completedAt).toISOString(),
+    })
+
+    if (activeTaskId) {
+      incrementPomodoro(activeTaskId, sessionIdRef.current)
+    }
+  }, [mode, activeTaskId, tasks, totalSeconds, addSession, incrementPomodoro])
+
   const finishTimer = useCallback(() => {
     if (completionFiredRef.current) {
       return
     }
 
     completionFiredRef.current = true
+    const completedAt = Date.now()
     setRemainingSeconds(0)
     pauseTimer()
+    logFocusSession(completedAt)
+    
+    initAudioContext()
+    playAlarm(alarmSound, alarmVolume, alarmRepeat)
+    
     onCompleteRef.current?.()
-  }, [pauseTimer, setRemainingSeconds])
+    resetTimer()
+    sessionIdRef.current = null
+    sessionStartTimeRef.current = null
+  }, [pauseTimer, setRemainingSeconds, logFocusSession, resetTimer, alarmSound, alarmVolume, alarmRepeat])
 
   const syncTick = useCallback(() => {
     const startTime = startTimeRef.current
@@ -122,20 +161,37 @@ export const useTimer = (options: UseTimerOptions = {}) => {
       return
     }
 
-    completionFiredRef.current = false
+    if (backup.status === 'running' && !backup.startTime) {
+      saveToStorage(TIMER_BACKUP_KEY, null, 1)
+      return
+    }
+
+    const now = Date.now()
+    const backupAge = now - backup.updatedAt
+    const MAX_BACKUP_AGE = 24 * 60 * 60 * 1000
+    if (backupAge > MAX_BACKUP_AGE) {
+      saveToStorage(TIMER_BACKUP_KEY, null, 1)
+      return
+    }
+
     setRemainingSeconds(Math.max(0, backup.remainingSeconds))
 
     if (backup.status === 'running') {
-      const recoveredRemaining = getRecoveredRemainingSeconds(backup, Date.now())
+      const recoveredRemaining = getRecoveredRemainingSeconds(backup, now)
       setRemainingSeconds(recoveredRemaining)
 
       if (recoveredRemaining === 0) {
-        finishTimer()
+        if (!completionFiredRef.current) {
+          finishTimer()
+        }
+        saveToStorage(TIMER_BACKUP_KEY, null, 1)
         return
       }
 
-      startTimeRef.current = Date.now() - (backup.totalSeconds - recoveredRemaining) * 1000
-      lastSyncRef.current = Date.now()
+      startTimeRef.current = now - (backup.totalSeconds - recoveredRemaining) * 1000
+      sessionStartTimeRef.current = backup.sessionStartTime ?? startTimeRef.current
+      sessionIdRef.current = backup.sessionId ?? null
+      lastSyncRef.current = now
       startTimer()
       return
     }
@@ -143,12 +199,18 @@ export const useTimer = (options: UseTimerOptions = {}) => {
     if (backup.status === 'paused') {
       startTimeRef.current = backup.startTime
       pausedAtRef.current = backup.pausedAt
+      sessionStartTimeRef.current = backup.sessionStartTime ?? null
+      sessionIdRef.current = backup.sessionId ?? null
       pauseTimer()
+      saveToStorage(TIMER_BACKUP_KEY, null, 1)
       return
     }
 
+    saveToStorage(TIMER_BACKUP_KEY, null, 1)
     startTimeRef.current = null
     pausedAtRef.current = null
+    sessionStartTimeRef.current = null
+    sessionIdRef.current = null
   }, [finishTimer, pauseTimer, setRemainingSeconds, startTimer])
 
   useEffect(() => {
@@ -164,6 +226,10 @@ export const useTimer = (options: UseTimerOptions = {}) => {
       startTimeRef.current = Date.now() - (totalSeconds - remainingSecondsRef.current) * 1000
     }
 
+    if (mode === 'pomodoro' && !sessionStartTimeRef.current) {
+      sessionStartTimeRef.current = startTimeRef.current
+    }
+
     completionFiredRef.current = false
     lastSyncRef.current = Date.now()
     intervalRef.current = setInterval(syncTick, 100)
@@ -174,7 +240,7 @@ export const useTimer = (options: UseTimerOptions = {}) => {
         intervalRef.current = null
       }
     }
-  }, [status, syncTick, totalSeconds])
+  }, [status, syncTick, totalSeconds, mode])
 
   useEffect(() => {
     if (status !== 'running') {
@@ -195,6 +261,8 @@ export const useTimer = (options: UseTimerOptions = {}) => {
           startTime: startTimeRef.current,
           pausedAt: pausedAtRef.current,
           updatedAt: Date.now(),
+          sessionStartTime: sessionStartTimeRef.current,
+          sessionId: sessionIdRef.current,
         },
         1,
       )
@@ -210,21 +278,13 @@ export const useTimer = (options: UseTimerOptions = {}) => {
 
   useEffect(() => {
     const handleVisibilityChange = () => {
-      if (document.hidden) {
-        pausedAtRef.current = Date.now()
-        return
-      }
-
-      if (status === 'running') {
-        if (pausedAtRef.current && startTimeRef.current) {
-          const hiddenDurationMs = Date.now() - pausedAtRef.current
-          startTimeRef.current += hiddenDurationMs
-        }
-
-        pausedAtRef.current = null
+      if (!document.hidden && status === 'running') {
+        // Sync immediately when tab becomes visible to catch up
         lastSyncRef.current = Date.now()
         syncTick()
       }
+      // When hidden, timer continues in background via Date.now() diff
+      // No special handling needed - time naturally advances
     }
 
     document.addEventListener('visibilitychange', handleVisibilityChange)
@@ -243,21 +303,34 @@ export const useTimer = (options: UseTimerOptions = {}) => {
     pausedAtRef.current = null
     completionFiredRef.current = false
     lastSyncRef.current = Date.now()
+    initAudioContext()
+    playClickSound(alarmVolume)
+
+    if (mode === 'pomodoro' && !sessionStartTimeRef.current) {
+      sessionStartTimeRef.current = startTimeRef.current
+      sessionIdRef.current = crypto.randomUUID()
+    }
+
     startTimer()
-  }, [startTimer, status, totalSeconds])
+  }, [startTimer, status, totalSeconds, mode, alarmVolume])
 
   const pause = useCallback(() => {
     if (status !== 'running') {
       return
     }
 
+    initAudioContext()
+    playClickSound(alarmVolume)
+
     pausedAtRef.current = Date.now()
     pauseTimer()
-  }, [pauseTimer, status])
+  }, [pauseTimer, status, alarmVolume])
 
   const reset = useCallback(() => {
     startTimeRef.current = null
     pausedAtRef.current = null
+    sessionStartTimeRef.current = null
+    sessionIdRef.current = null
     completionFiredRef.current = false
     lastSyncRef.current = Date.now()
     resetTimer()

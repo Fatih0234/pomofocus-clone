@@ -1,4 +1,4 @@
-import { useTimerStore } from '@/stores/useTimerStore'
+import { useTimerStore } from '@/stores'
 
 const labels = {
   pomodoro: 'Focus time',
